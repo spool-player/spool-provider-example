@@ -23,6 +23,9 @@ provider deliberately omits `downloadTranscode`. Downloads retain the selected
 file and declared byte count; `.ogv` files use the Ogg container. Native host
 logging records download outcomes without exposing media URLs.
 
+Release **1.1.2** uses the source-only socket host contract and publishes `.szo`
+packages; existing published archive names and URLs remain immutable.
+
 ## Trying it
 
 ```
