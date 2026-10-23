@@ -41,8 +41,10 @@ assets/            icon and anything else the screens show
 - `origins` are reachable by every account; `*` allows any HTTP(S) origin. Anything else an account
   reaches is what its login screen allowed with `provider.allowOrigin(url)`.
 - `actions` appear in the item menu for the listed types and run through `runItemAction`.
-- Packages are `.tar.zst` (ustar, zstd), at most 16 MiB, 512 files, 32 MiB expanded. Paths are
-  relative, without hidden parts, of the listed types; links and native binaries are refused.
+- Packages use `.szo` (Spool Zstandard Object): unchanged ustar compressed with zstd,
+  at most 16 MiB, 512 files, 32 MiB expanded. Paths are relative, without hidden parts,
+  of the listed types; links and native binaries are refused. Published archive URLs
+  remain opaque transport names; existing `.tar.zst` releases stay valid.
 - `format: 3` is the only package schema gate. The manifest has no `api` or
   `extensions` fields; packages containing either are rejected.
 - `capabilities` is required: an array of at most 24 known names, with no
@@ -50,9 +52,9 @@ assets/            icon and anything else the screens show
   Account availability is reported separately; see [Capabilities](#capabilities).
 
 ```
-python3 sdk/spool-provider.py build path/to/provider           # dist/<id>-<version>.tar.zst
-python3 sdk/spool-provider.py validate dist/<id>-<version>.tar.zst
-python3 sdk/spool-provider.py feed dist/<id>-<version>.tar.zst --url https://…/<id>-<version>.tar.zst
+python3 sdk/spool-provider.py build path/to/provider           # dist/<id>-<version>.szo
+python3 sdk/spool-provider.py validate dist/<id>-<version>.szo
+python3 sdk/spool-provider.py feed dist/<id>-<version>.szo --url https://…/<id>-<version>.szo
 ```
 
 Building is reproducible. It needs Python 3.14, or the `zstd` command on older Pythons.
@@ -148,21 +150,25 @@ requests bypass HTTP caches. The measurement includes media-server storage
 and transport overhead, without starting playback or a transcoding session.
 Providers cannot supply their own `Range` or compression headers.
 
-The worker warms 512 KiB, measures one/two connections with 4 MiB totals, and
-tries four if warmup time-to-first-byte is at least 20 ms or two improve the
-rate by at least 10%. It chooses the fewest lanes within 85% of the fastest,
-returns that lane count's rate with 25% headroom, and clamps to 1–1000 Mbps.
-The result is `{bitrate, parallelRequests}`. Bodies never reach JS; the probe
-reserves the operation's HTTP slots and shares its 15-second deadline and
-cancellation. `speedTest` exists only on the operation host, not the source host.
+The worker warms 512 KiB and always measures one, two and four connections.
+Generated endpoints use power-of-two 4/8/16/32 MiB batches; Range endpoints use 4 MiB.
+Each point repeats until 400 ms or 64 MiB, capped at 2.5 seconds within the shared
+15-second operation deadline. Rates use actual bytes and elapsed wall time.
+The result includes `{bitrate, parallelRequests}` plus the measured concurrency
+curve. `bitrate` reserves 25% headroom from peak capacity; the lane count is the
+minimum within 15% of that peak, or sufficient for 1.75× known media demand.
+Bodies never reach JS. The probe reserves the operation's HTTP slots and shares
+its cancellation. `speedTest` exists only on the operation host, not the source host.
 
-Spool schedules probes while idle and passes each account's result back in
-`PlaybackContext.measuredBitrate` (zero before measurement) and
-`parallelRequests` (two before measurement). Use the measured ceiling only
-when the viewer has not chosen a session or settings limit. Spool shows the
-result under Quality → Auto and in Streaming settings.
-An in-flight bounded probe finishes even if playback starts. New automatic
-probes wait for idle; an explicit refresh may measure during playback.
+Spool schedules probes while idle and passes each account's conservative ceiling
+in `PlaybackContext.measuredBitrate` (zero before measurement), and the learned
+starting count in `parallelRequests` (one before measurement, integer 1–16).
+Fresh actual playback evidence overrides probe evidence at matching concurrency.
+The native player reselects for the current media demand and user request cap.
+Use the measured ceiling only when the viewer has not chosen a session or settings
+limit. Spool shows it under Quality → Auto and in Streaming settings.
+Foreground playback cancels in-flight probes; pending probes and explicit
+refreshes wait for idle.
 
 
 ## Quality policy
@@ -187,6 +193,16 @@ Preserve an explicitly selected edition rather than silently substituting one.
 `Resolved.source` can supply fresh selected-edition bitrate and pixel dimensions
 from playback negotiation. Quality menus use this original analysis rather than
 a stale catalogue summary, a measured automatic limit, or transcoded output.
+It may also carry the selected edition's `sizeBytes` and `runtimeTicks` (100 ns
+units). `Resolved.delivery` describes the representation actually returned:
+`bitrate` (bits/s, 0 unknown), `sizeBytes` and `runtimeTicks`. Direct play may
+repeat the source values; remux and transcode must not assume the original
+file's size, and a multipart item reports the resolved part, never one part's
+bytes over the whole film's duration. Sizes and durations are positive integers
+or unsigned decimal strings (for values beyond 2^53); omit what is unknown.
+Spool rejects the resolve result if any of these is a boolean, fraction,
+negative, null or malformed; a `pick` answer is checked on its follow-up resolve.
+The player uses these facts as streaming demand priors only.
 
 
 `Resolved.timelineOriginTicks` identifies the source position represented by
@@ -322,6 +338,14 @@ short or empty nonterminal pages are valid when their cursor advances. Missing,
 empty or repeated nonterminal cursors fail with `invalid_pagination`.
 Collectors stop after 256 pages; collect-all also has a 10,000-row bound.
 Exceeding either bound without completion reports `response_limit`.
+
+A `browse` listing that can start at any row says so with `seekable: true` on
+its pages and an exact `total`. Spool then fetches only the rows on screen,
+asking with `offset` (a row number) in place of `cursor`, so a library of tens
+of thousands of titles never has to be walked from the top. Optional
+`browseIndex` answers how a `SortName` listing divides by first character; with
+it the letter rail is exact, without it Spool estimates and corrects itself as
+rows arrive.
 
 `Item.entryId` identifies an occurrence within its container. It is not a media
 ID and is never account-prefixed. Duplicate media IDs retain separate entry IDs
@@ -482,6 +506,20 @@ current details page with a dimmed background and returns its completed argument
 to resolution. Closing cancels the pending choice; it does not replace the details
 route. Providers can compose sections within their screens (for example, an inline
 Quick Connect code underneath password sign-in).
+
+When Add profile or Sign in again targets a saved account, login QML receives
+`provider.arguments.setupContext` with `accountId`, `serverId`, `serverName`,
+`serverOrigin` and `purpose` (`addProfile` or `reconnect`). These are nonsecret
+identity hints, not authentication or permission grants. The source factory
+privately receives `{setupContext, setupAccount}`, where `setupAccount` is that
+provider's retained account configuration. Decide inside provider logic whether
+its owner/household session can authorize selecting another viewer; never expose
+it to QML or borrow the existing viewer's media permissions. A reconnect must
+complete as the original account/server. Providers may emit `configuration` from
+a draft before completing with public account/label/group/detail metadata; the
+host commits that private configuration only after successful activation.
+`ServerLogin.setupContextOperation` can name a provider operation returning
+`{server}` to skip address entry while preserving provider-owned base paths.
 
 `remoteTargets` supplies the shared device dropdown's target, state, command
 and queue data. Set a target's `customControls` when it also needs provider-owned

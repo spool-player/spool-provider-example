@@ -133,8 +133,8 @@ export interface OperationHost extends ProviderHost {
      * Same origin/TLS policy as http; no redirects or cookies. Cancelled with
      * this operation. Generated endpoints return exactly the requested bytes;
      * range endpoints must honor the native Range header and Content-Range.
-     * Warms 512 KiB, then compares 4 MiB totals over one, two and optionally
-     * four connections. Result reserves 25% headroom and is bounded to 1–1000 Mbps.
+     * Warms 512 KiB, then measures one, two and four connections with bounded
+     * repeated batches. Result reserves 25% headroom from peak capacity.
      */
     speedTest(endpoint: SpeedTestEndpoint): Promise<SpeedTestResult>;
 }
@@ -151,8 +151,12 @@ export type CreateSource = (configuration: Record<string, Value>, host: SourceHo
 /** Throw `new Error('code')` with a short snake_case code; Spool shows no provider text. `http_401` marks the account as needing sign-in. */
 export type Operation<A, R> = (args: A, host: OperationHost) => R | Promise<R>;
 
-export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean }
-export interface PageArgs { cursor?: string; limit: number }
+export interface Page { items: Item[]; cursor: string | null; total?: number | null; exhausted: boolean;
+    /** `browse` only: this listing is positional. Spool may then ask for any row with `offset`, and `total` is exact. */
+    seekable?: boolean }
+export interface PageArgs { cursor?: string; limit: number;
+    /** Row to start at, sent instead of `cursor` only to a listing whose first page said `seekable: true`. */
+    offset?: number }
 
 export type SortBy = 'SortName' | 'Random' | 'CommunityRating' | 'CriticRating' | 'DateCreated' | 'DateLastContentAdded'
     | 'OfficialRating' | 'PremiereDate' | 'PlayCount' | 'Runtime' | 'DatePlayed' | string;
@@ -221,8 +225,8 @@ export interface PlaybackContext {
     videoCodecs: string[]; restrictVideoCodecs: boolean;
     /** This account's measured conservative ceiling; zero until a successful idle probe. */
     measuredBitrate: number;
-    /** Native playback range-request budget selected by the probe; two before measurement. */
-    parallelRequests: 1 | 2 | 4;
+    /** Learned starting range-request count, integer 1–16; one before measurement. The native player applies its own cap. */
+    parallelRequests: number;
     /** Global seek-preview preference, default true. When false, omit preview descriptors and skip preview-only metadata requests/prefetch. */
     videoPreviews: boolean;
 }
@@ -235,7 +239,14 @@ export interface Resolved {
      */
     timelineOriginTicks?: string;
     /** Fresh original-edition analysis, never the negotiated output or an automatic ceiling. */
-    source?: { bitrate: number; width: number; height: number };
+    source?: { bitrate: number; width: number; height: number;
+               /** Selected edition's file size, when known; positive integer or unsigned decimal string. */
+               sizeBytes?: number | string;
+               /** Selected edition's duration in 100 ns ticks, when known. */
+               runtimeTicks?: number | string };
+    /** The representation actually resolved (not a quality ceiling). DirectPlay may repeat source;
+     * remux/transcode must not assume the original's size. Omit what is unknown; bitrate 0 is unknown. */
+    delivery?: { bitrate?: number; sizeBytes?: number | string; runtimeTicks?: number | string };
     streams?: Stream[]; segments?: Segment[];
     /** Native preview loader fetches/caches sheets or one BIF sequence using this account's headers. */
     trickplay?: { width: number; height: number; columns: number; rows: number; count: number; intervalMs: number;
@@ -393,6 +404,11 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
     latest?: Operation<PageArgs & { parentId?: string }, Page>;
     similar?: Operation<PageArgs & { itemId: string }, Page>;
     personItems?: Operation<PageArgs & { personId: string }, Page>;
+    /** How a `SortName` listing divides by leading character, so a long library can show and jump to letters
+     *  before those rows are loaded. Takes the same arguments as `browse` without paging; `entries` run in
+     *  ascending order with '#' first for anything before A. Optional: Spool estimates without it. */
+    browseIndex?: Operation<{ parentId?: string; collectionType?: string; genre?: string; studio?: string;
+        filters?: BrowseFilters }, { entries: { label: string; count: number }[] }>;
     /** `supported` names the BrowseFilters this library honours, as a key or `key:value`
      *  (`filters:IsPlayed`). When present Spool offers only those; when absent it offers
      *  every filter except `isHdr`, which is offered only where declared. */
@@ -417,7 +433,14 @@ export interface Source extends CatalogueOperations, PreferenceOperations, Appli
         queue?: PlaybackQueueSnapshot; queueIndex?: number }, {}>;
 
     favorite?: Operation<{ itemId: string; value: boolean }, {}>;
+    /** Marking unplayed also clears the resume position on the server. */
     played?: Operation<{ itemId: string; value: boolean }, {}>;
+    /**
+     * Saves the resume position. `"0"` clears it on the server, taking the item out of the server's
+     * continue-watching list, and must leave its played state unchanged. Spool's Clear progress and
+     * Continue Watching's Mark unwatched send exactly this; a server that ignores a zero position
+     * needs another way to reset it.
+     */
     progress?: Operation<{ itemId: string; positionTicks: string }, {}>;
 
     /** Manifest `actions` are run here; `pick` shows the picker, then runs again with its result merged in. */

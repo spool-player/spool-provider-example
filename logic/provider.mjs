@@ -117,8 +117,15 @@ export function createSource(configuration, sourceHost) {
         files: (args, host) => files(host, film(args.itemId)).then(list => ({ items: list })),
 
         // Playing asks which file first, then plays it straight from Blender.
-        resolve: (args, host) => select(args, host, false).then(result =>
-            result.pick ? result : Object.assign(result, { playMethod: 'DirectPlay' })),
+        resolve: (args, host) => select(args, host, false).then(result => {
+            if (result.pick)
+                return result;
+            const size = Number.isSafeInteger(result.size) && result.size > 0 ? result.size : undefined;
+            // Listings identify files, not durations: a chosen trailer is not the full film.
+            return Object.assign(result, { playMethod: 'DirectPlay',
+                source: { bitrate: 0, width: 0, height: 0, sizeBytes: size },
+                delivery: { sizeBytes: size } });
+        }),
         download: (args, host) => {
             if (args.mode !== 'original')
                 throw new Error('download_transcode_unavailable');

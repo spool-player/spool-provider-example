@@ -51,6 +51,14 @@ export function run() {
     }).then(result => {
         check(result.url === 'https://download.blender.org/durian/movies/Sintel.2010.1080p.mkv', 'the chosen file');
         check(result.container === 'mkv' && result.variantId === 'durian/movies/Sintel.2010.1080p.mkv', 'details');
+        check(result.source.sizeBytes === 1180090590 && result.delivery.sizeBytes === 1180090590,
+            'selected finite film file supplies source and direct delivery bytes');
+        return source.resolve({ itemId: 'sintel', file: 'durian/trailer/Sintel_Trailer.720p.DivX_Plus_HD.mkv' }, host);
+    }).then(result => {
+        check(result.source.sizeBytes === 14625077 && result.delivery.sizeBytes === 14625077,
+            'selecting a trailer replaces the original film byte count');
+        check(result.source.runtimeTicks === undefined && result.delivery.runtimeTicks === undefined,
+            'selected file duration is unknown, not the catalogue film duration');
         return source.resolve({ itemId: 'sintel', file: '../../etc/passwd' }, host).then(
             () => check(false, 'only listed files play'), error => check(error.message === 'selected_variant_unavailable',
                 'unknown files are refused'));
