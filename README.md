@@ -1,54 +1,101 @@
 # Open Movies: an example Spool provider
 
-A complete [Spool](https://github.com/spool-player/spool) provider in about 150 lines: Blender's open
-films (Sintel, Elephants Dream, Tears of Steel, Big Buck Bunny), streamed straight from
-download.blender.org. Copy it to start your own; it is 0BSD, so no attribution is needed.
+A [Spool](https://github.com/spool-player/spool) provider for Blender's open films and trailers,
+streamed from `download.blender.org`. The example code is 0BSD and can be copied into your own
+provider. See [NOTICE](NOTICE) for the film licenses and [sdk/LICENSE](sdk/LICENSE) for the SDK license.
 
-It shows the parts most providers need:
+## Provider contract
 
-| | |
+| File | Role |
 | --- | --- |
-| `manifest.json` | Identity, `origins` (the one server it talks to) and a `picker` screen; no `login`, so Spool adds it without asking anything |
-| `logic/provider.mjs` | `createSource` with a library, paging, search, details, playback and finite Original downloads |
-| `logic/films.mjs` | The catalogue: a fixed list, with the folders Blender keeps each film's files in |
-| `ui/Files.qml` | The existing file picker serves playback and downloads, including sizes and exact edition selection |
-| `tests/contract.mjs` | Runs the provider in Qt's JS engine against scripted responses |
+| `manifest.json` | Format 3 package identity, the approved HTTPS origin, the picker and declared capabilities |
+| `logic/provider.mjs` | Account-scoped `createSource`, catalogue operations, Direct Play and Original download negotiation |
+| `logic/films.mjs` | Four catalogue entries and the server folders each entry may use |
+| `logic/listing.mjs` | Bounded parsing of directory indexes and edition-specific subtitle matching |
+| `ui/Files.qml` | The file picker shared by playback and downloads |
 
-The contract every provider implements is `sdk/provider.d.ts`; `sdk/README.md` covers limits, screens
-and packaging.
+[`sdk/provider.d.ts`](sdk/provider.d.ts) defines the operations and result shapes.
+[`sdk/README.md`](sdk/README.md) covers runtime limits, screens and packaging. `sdk.lock.json` records
+the exact upstream revision and each vendored file's SHA-256. Use `tools/check-sdk.py` to verify the
+vendored files and the manifest format offline.
 
-Open Movies 1.1.0 supports Original downloads with the current Spool host.
-Blender's public server serves complete files but does not convert them, so the
-provider deliberately omits `downloadTranscode`. Downloads retain the selected
-file and declared byte count; `.ogv` files use the Ogg container. Native host
-logging records download outcomes without exposing media URLs.
+The manifest declares `search` and `downloads`, and `describe()` offers both with boolean values.
+Capabilities do not grant network access; the host still enforces the declared origin. Spool can
+add this public source directly. It needs neither account setup nor a settings screen.
+For a service with authenticated accounts or editable settings, see the SDK's `ScreenContext` contract.
 
-Release **1.1.2** uses the source-only socket host contract and publishes `.szo`
-packages; existing published archive names and URLs remain immutable.
+- **Catalogue.** Browse provides an exact total and supports cursors, offsets, title/year/runtime
+  sorting, and genre/year filters. Search returns matching titles for trimmed, nonblank queries.
+- **Directory listings.** Requests stay within the entry's configured folders. A malformed link is
+  skipped and request failures surface as short error codes. An available folder can supply choices
+  while another folder is unavailable. Only successful directory reads are cached, for five minutes
+  per account, so concurrent requests retain independent cancellation and failed reads can be retried.
+- **Playback and downloads.** `resolve` and `download` accept the SDK's `variantId`. Without one
+  they request a picker, which completes with the selected ID. An ID must match a file in the
+  entry's listing. Direct Play reports the selected file's exact byte count as both source and delivery
+  metadata when available. Resolution labels come from filenames. Bitrate, dimensions and edition
+  duration require media analysis, so those facts remain unknown. Original downloads transfer the
+  whole selected file, using `ogg` as the local container for `.ogv`. Diagnostic logs include the
+  container and, when known, byte count.
+- **Subtitles and timeline.** Playback can return same-directory SRT, WebVTT, ASS and SSA files
+  when their name identifies the edition, such as `film.mp4.en-US.forced.vtt`. With a shared stem
+  such as `film.mp4` and `film.mkv`, use the complete media filename in the subtitle filename.
+  The SDK supports segment and trickplay descriptors when the service has that data. This directory
+  source supplies neither. The pinned SDK has no separate chapter operation. Spool can read chapters
+  embedded in a media file during playback.
 
-## Trying it
+## Local checks
 
+The tests use scripted directory responses and local package files. They require Node.js (18 or
+newer), CMake, Ninja, a C++20 compiler, Qt 6 Core and Qml development files, Python 3, and `zstd` if
+using Python older than 3.14. On NixOS, enter
+`nix-shell -p nodejs cmake ninja qt6.qtbase qt6.qtdeclarative python3 zstd` first.
+
+```sh
+python3 tools/check-sdk.py
+node --test tests/contract.test.mjs
+cmake -S sdk -B build/sdk -G Ninja && cmake --build build/sdk
+timeout 20s build/sdk/provider-contract-runner tests/contract.mjs
+QV4_FORCE_INTERPRETER=1 timeout 20s build/sdk/provider-contract-runner tests/contract.mjs
+python3 -m unittest discover -s tests -v
 ```
-cmake -S sdk -B build/sdk && cmake --build build/sdk
-build/sdk/provider-contract-runner tests/contract.mjs
-VERSION=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
-python3 sdk/spool-provider.py build . --output "dist/example.open-movies-$VERSION.szo"
-python3 sdk/spool-provider.py validate "dist/example.open-movies-$VERSION.szo"
+
+For the picker, use `qmlformat` with the project's `.qmlformat.ini` and run `qmllint` against the
+generated `Spool` QML module from a local host build. Use the same Qt version for the host test
+runner and its imports. `SPOOL_QML_DIR` should name the directory containing `Spool/qmldir`, and
+`SPOOL_QML_TEST_RUNNER` should point to the built `spool-qml-tests` executable.
+These picker checks are local; the release workflows don't build the Spool host.
+
+```sh
+qmlformat -i ui/Files.qml tests/qml/tst_Files.qml
+qmllint --max-warnings 0 -I "$SPOOL_QML_DIR" ui/Files.qml tests/qml/tst_Files.qml
+QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+  "$SPOOL_QML_TEST_RUNNER" -input "$PWD/tests/qml/tst_Files.qml"
 ```
 
-Future packages use `.szo` (Spool Zstandard Object), with the same format-3 zstd USTAR
-bytes. The pinned SDK is unchanged; pass `--output` explicitly rather than using
-its historical default filename. Existing published package URLs remain unchanged.
+If your Qt distribution puts its QML modules outside the default search path, pass their directory
+to `qmllint` with a second `-I` and set `QML_IMPORT_PATH` for the host test runner.
 
-In Spool: Settings → Providers → Add from a link, and paste this repository's URL. Spool reads
-`spool-provider.json` from the latest release, checks the package's SHA-256, installs it, and keeps it
-up to date from later releases.
+## Trying it in Spool
+
+In Settings → Providers → Add from a link, paste this repository's URL. Spool reads
+`spool-provider.json` from the latest release, verifies the package's SHA-256 and installs it.
+Subsequent releases provide updates through the same feed.
 
 ## Releasing
 
-Bump `version` in `manifest.json` and push a tag `v<version>`. `.github/workflows/release.yml` runs
-the contract, builds the package and attaches it with `spool-provider.json` to a GitHub release. That
-is all Spool needs to install and update it from a link.
+Use an unreleased `version` in `manifest.json` and push a matching tag `v<version>`.
+`.github/workflows/release.yml` runs the Node and Qt contracts (including interpreter-only Qt),
+checks packaging, and attaches the `.szo` package and `spool-provider.json` to the GitHub release.
+The pinned packager writes to `dist/` by default and produces identical archives for identical
+files with the same toolchain. Don't replace the archive or URL for an already published version.
+
+```sh
+VERSION=$(python3 -c 'import json; print(json.load(open("manifest.json"))["version"])')
+PACKAGE="dist/example.open-movies-$VERSION.szo"
+python3 sdk/spool-provider.py build .
+python3 sdk/spool-provider.py validate "$PACKAGE"
+```
 
 ### On GitLab
 
@@ -75,15 +122,5 @@ Providers in the store show up in Spool under Community, without anyone needing 
    same validation Spool does; a maintainer then reviews the code.
 4. For each later release, open a pull request updating that file.
 
-Ids starting with `spool.` are reserved for first-party providers; use your own name
-(`yourname.provider`).
-
-The films are © Blender Foundation under Creative Commons licences; see NOTICE.
-
-## Current capability contract
-
-Packages use manifest format 3, with no `api` or `extensions` fields.
-`capabilities` declares supported operations; `describe().capabilities` offers
-strict boolean account availability. Host declarations are not authorization:
-origin approval and operation-specific policy checks remain required. The copied
-SDK is pinned by `sdk.lock.json`; releases must use those exact host SDK bytes.
+IDs starting with `spool.` are reserved for first-party providers. Give your provider an ID such as
+`yourname.provider`.

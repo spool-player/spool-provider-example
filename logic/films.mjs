@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: 0BSD
 // The films, and where Blender keeps their files. Everything else (which
 // files exist, how big they are) is read from the download server.
 
@@ -24,7 +25,7 @@ export const films = [
     {
         id: 'big-buck-bunny', title: 'Big Buck Bunny', year: 2008, minutes: 10, genres: ['Comedy', 'Animation'],
         overview: 'A giant rabbit with a heart bigger than himself gets his revenge on three bullying rodents. '
-            + 'The full film is only published zipped, so only its trailers stream.',
+            + 'This catalogue links to Blender’s trailers for Big Buck Bunny.',
         folders: [{ path: 'peach/trailer/', label: 'Trailer' }]
     }
 ];

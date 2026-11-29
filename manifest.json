@@ -2,7 +2,7 @@
   "format": 3,
   "id": "example.open-movies",
   "name": "Open Movies",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "publisher": "Spool examples",
   "summary": "Blender's open films, free to watch",
   "homepage": "https://github.com/spool-player/spool-provider-example",
