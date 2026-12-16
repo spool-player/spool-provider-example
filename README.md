@@ -1,16 +1,17 @@
 # Open Movies: an example Spool provider
 
 A [Spool](https://github.com/spool-player/spool) provider for Blender's open films and trailers,
-streamed from `download.blender.org`. The example code is 0BSD and can be copied into your own
+streamed from `download.blender.org` and, where Blender publishes a film only as an archive, from
+Wikimedia Commons (`upload.wikimedia.org`). The example code is 0BSD and can be copied into your own
 provider. See [NOTICE](NOTICE) for the film licenses and [sdk/LICENSE](sdk/LICENSE) for the SDK license.
 
 ## Provider contract
 
 | File | Role |
 | --- | --- |
-| `manifest.json` | Format 3 package identity, the approved HTTPS origin, the picker and declared capabilities |
+| `manifest.json` | Format 3 package identity, the approved HTTPS origins, the picker and declared capabilities |
 | `logic/provider.mjs` | Account-scoped `createSource`, catalogue operations, Direct Play and Original download negotiation |
-| `logic/films.mjs` | Four catalogue entries and the server folders each entry may use |
+| `logic/films.mjs` | Four catalogue entries, the server folders each entry may use and fixed film files |
 | `logic/listing.mjs` | Bounded parsing of directory indexes and edition-specific subtitle matching |
 | `ui/Files.qml` | The file picker shared by playback and downloads |
 
@@ -26,6 +27,11 @@ For a service with authenticated accounts or editable settings, see the SDK's `S
 
 - **Catalogue.** Browse provides an exact total and supports cursors, offsets, title/year/runtime
   sorting, and genre/year filters. Search returns matching titles for trimmed, nonblank queries.
+- **Film editions.** Only files from an entry's film folders become its variants. Trailers appear in
+  the picker under their own kind and play only when chosen there. An entry with no film file shows
+  its details as `virtual`, so Spool does not offer to play it, and playback fails with `nothing_to_play`.
+  Sintel and Big Buck Bunny use fixed Wikimedia Commons files, since Blender now offers those films
+  only as archives; their sizes are not listed.
 - **Directory listings.** Requests stay within the entry's configured folders. A malformed link is
   skipped and request failures surface as short error codes. An available folder can supply choices
   while another folder is unavailable. Only successful directory reads are cached, for five minutes

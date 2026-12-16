@@ -7,12 +7,13 @@ const libraryId = 'films';
 const listingLifetimeMs = 5 * 60 * 1000;
 
 // These labels describe filenames. They do not establish media dimensions.
+// A line count takes precedence, as in a 1080p transcode of a 4K original.
 export function quality(name) {
-    if (/(?:^|[._-])4k(?=[._-]|$)/i.test(name))
-        return '4K';
     const lines = /(?:^|[._-])(\d{3,4})p(?=[._-]|$)/i.exec(name);
     if (lines)
         return lines[1] + 'p';
+    if (/(?:^|[._-])4k(?=[._-]|$)/i.test(name))
+        return '4K';
     const width = /(?:^|[_-])(\d{3,4})(?=[_.-])/.exec(name);
     return width ? width[1] + ' wide' : '';
 }
@@ -67,7 +68,13 @@ function browseRows(args) {
 }
 
 function mediaUrl(folder, name) {
-    return server + folder + encodeURIComponent(name);
+    return (folder.origin || server) + folder.path + encodeURIComponent(name);
+}
+
+// Only a film folder can stand in for the film. Trailers are listed for the
+// picker but never become the film's default edition.
+function isFilm(folder) {
+    return folder.label === 'Film';
 }
 
 function mediaContainer(name) {
@@ -102,6 +109,9 @@ export function createSource(_configuration, _sourceHost) {
     const cache = new Map();
 
     function folderFiles(folder, host) {
+        // Fixed files on a server without directory listings.
+        if (folder.files)
+            return Promise.resolve(folder.files.map(name => ({ name, size: undefined, subtitles: [] })));
         const cached = cache.get(folder.path);
         if (cached && cached.expires > Date.now())
             return Promise.resolve(cached.files);
@@ -132,7 +142,9 @@ export function createSource(_configuration, _sourceHost) {
             }
             if (failure && choices.length === 0)
                 throw failure.error;
-            return { choices, partial: Boolean(failure) };
+            const films = choices.filter(choice => isFilm(choice.folder));
+            const filmFailure = results.find((result, index) => result.error && isFilm(entry.folders[index]));
+            return { choices, films, filmFailure: filmFailure && filmFailure.error, partial: Boolean(failure) };
         });
     }
 
@@ -141,9 +153,10 @@ export function createSource(_configuration, _sourceHost) {
         // Recognize the previous picker answer as well as the SDK's variantId.
         const id = args.file === undefined ? args.variantId : args.file;
         if (id === undefined) {
-            return listing(entry, host).then(({ choices }) => {
-                if (!choices.length)
-                    throw new Error('nothing_to_play');
+            return listing(entry, host).then(({ films, filmFailure }) => {
+                // Never offer another folder, such as the trailer, as the film.
+                if (!films.length)
+                    throw filmFailure || new Error('nothing_to_play');
                 return { pick: { kind: 'file', itemId: entry.id, title: entry.title, download } };
             });
         }
@@ -155,7 +168,7 @@ export function createSource(_configuration, _sourceHost) {
             const file = files.find(candidate => candidate.name === name);
             if (!file)
                 throw new Error('selected_variant_unavailable');
-            return { folder, file, container: mediaContainer(name), url: mediaUrl(folder.path, name), variantId: id };
+            return { folder, file, container: mediaContainer(name), url: mediaUrl(folder, name), variantId: id };
         });
     }
 
@@ -178,9 +191,14 @@ export function createSource(_configuration, _sourceHost) {
         },
         details: (args, host) => {
             const entry = film(args && args.itemId);
-            return listing(entry, host).then(({ choices }) => {
+            return listing(entry, host).then(({ films, filmFailure }) => {
+                if (!films.length && filmFailure)
+                    throw filmFailure;
                 const result = item(entry);
-                result.variants = choices.map(({ folder, file }) => {
+                // Variants are editions of the film itself. Without one the item is not playable.
+                if (!films.length)
+                    result.virtual = true;
+                result.variants = films.map(({ folder, file }) => {
                     const label = quality(file.name);
                     const variant = { id: folder.path + file.name, label: label ? folder.label + ' ' + label : folder.label,
                         container: mediaContainer(file.name), filename: file.name };
@@ -213,7 +231,7 @@ export function createSource(_configuration, _sourceHost) {
                     resolved.source = { bitrate: 0, width: 0, height: 0, sizeBytes: file.size };
                     resolved.delivery = { sizeBytes: file.size };
                 }
-                const streams = streamsFor(folder.path, file);
+                const streams = streamsFor(folder, file);
                 if (streams.length)
                     resolved.streams = streams;
                 return resolved;

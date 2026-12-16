@@ -71,7 +71,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(MANIFEST["id"], "example.open-movies")
         self.assertEqual(MANIFEST["format"], 3)
         self.assertEqual(MANIFEST["entry"], "logic/provider.mjs")
-        self.assertEqual(MANIFEST["origins"], ["https://download.blender.org"])
+        self.assertEqual(MANIFEST["origins"], ["https://download.blender.org", "https://upload.wikimedia.org"])
         self.assertCountEqual(MANIFEST["capabilities"], ["search", "downloads"])
         self.assertEqual(MANIFEST["ui"], {"picker": "ui/Files.qml"})
 
