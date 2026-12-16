@@ -3,9 +3,11 @@ import { parseListing } from '../logic/listing.mjs';
 import { createSource, quality } from '../logic/provider.mjs';
 
 const server = 'https://download.blender.org/';
+const commons = 'https://upload.wikimedia.org/';
 const feature = 'Sintel.2010.1080p.mkv';
 const trailer = 'Sintel_Trailer.720p.DivX_Plus_HD.mkv';
-const movieId = 'durian/movies/' + feature;
+const filmId = 'wikipedia/commons/transcoded/f/f1/Sintel_movie_4K.webm/Sintel_movie_4K.webm.1080p.vp9.webm';
+const originalId = 'wikipedia/commons/f/f1/Sintel_movie_4K.webm';
 const trailerId = 'durian/trailer/' + trailer;
 const secret = 'https://user:secret@example.invalid/?token=secret';
 
@@ -32,8 +34,8 @@ function ok(...rows) {
     return { status: 200, body: listing(...rows) };
 }
 
-function hostFor(respond = path => path === 'durian/movies/' ? ok(row(feature, '1180090590'))
-    : path === 'durian/trailer/' ? ok(row(trailer, '14625077')) : { status: 404 }, logEnabled = false) {
+function hostFor(respond = path => path === 'durian/trailer/' ? ok(row(trailer, '14625077')) : { status: 404 },
+    logEnabled = false) {
     const requests = [];
     const logs = [];
     return {
@@ -128,7 +130,8 @@ export const cases = {
         equal(files.map(file => [file.name, file.size]), [[feature, 1180090590], ['A B&C#?%.MOV', undefined],
             ['Démo.ogv', undefined], ['missing-size.m4v', undefined]], 'safe decoded names and optional exact sizes');
         equal([quality(feature), quality(trailer), quality('ED_1024.avi'), quality('Sintel.4k.mkv'),
-            quality('track4key_2010preview.mp4')], ['1080p', '720p', '1024 wide', '4K', ''], 'filename quality labels');
+            quality('track4key_2010preview.mp4'), quality('Sintel_movie_4K.webm.1080p.vp9.webm')],
+        ['1080p', '720p', '1024 wide', '4K', '', '1080p'], 'filename quality labels');
         equal(parseListing(listing(row('archive.zip'))), [], 'a valid empty directory');
         equal(parseListing(listing('<a href="../">../</a>')), [], 'a parent-only directory has no files');
     },
@@ -150,26 +153,46 @@ export const cases = {
         const source = createSource({}, {});
         const itemId = 'sintel';
         return source.details({ itemId, videoPreviews: false }, host).then(({ item }) => {
-            equal(item.variants.map(variant => [variant.id, variant.label, variant.container, variant.sizeBytes]),
-                [[movieId, 'Film 1080p', 'mkv', '1180090590'], [trailerId, 'Trailer 720p', 'mkv', '14625077']],
-                'edition details');
-            equal(item.preview, undefined, 'details omits unsupported previews');
+            equal(item.variants.map(variant => [variant.id, variant.label, variant.container, 'sizeBytes' in variant]),
+                [[filmId, 'Film 1080p', 'webm', false], [originalId, 'Film 4K', 'webm', false]],
+                'only film editions are variants; fixed files have no listed size');
+            equal([item.virtual, item.preview], [undefined, undefined], 'a playable film without previews');
             return source.resolve({ itemId }, host);
         }).then(({ pick }) => {
             equal(pick, { kind: 'file', itemId, title: 'Sintel', download: false }, 'playback picker arguments');
             return source.files({ itemId: pick.itemId }, host);
         }).then(({ items, partial }) => {
-            equal([items[1].id, items[1].quality, partial], [trailerId, '720p', false], 'picker rows');
-            return source.resolve({ itemId, variantId: items[1].id, videoPreviews: true }, host);
+            equal([items.map(row => [row.id, row.kind, row.quality]), partial],
+                [[[filmId, 'Film', '1080p'], [originalId, 'Film', '4K'], [trailerId, 'Trailer', '720p']], false],
+                'picker rows name the trailer as one');
+            return source.resolve({ itemId, variantId: items[2].id, videoPreviews: true }, host);
         }).then(result => {
             equal(result, { url: server + trailerId, variantId: trailerId, container: 'mkv', playMethod: 'DirectPlay',
                 source: { bitrate: 0, width: 0, height: 0, sizeBytes: 14625077 }, delivery: { sizeBytes: 14625077 } },
-                'selected trailer size, with unknown duration and video analysis');
-            return source.resolve({ itemId, variantId: trailerId, file: movieId }, host);
+                'an explicitly chosen trailer, with unknown duration and video analysis');
+            return source.resolve({ itemId, variantId: trailerId, file: originalId }, host);
         }).then(result => {
-            equal([result.variantId, result.source.sizeBytes], [movieId, 1180090590], 'older picker answer takes effect');
-            equal(host.requests, ['durian/movies/', 'durian/trailer/'], 'settled directory cache covers later calls');
+            equal(result, { url: commons + originalId, variantId: originalId, container: 'webm', playMethod: 'DirectPlay' },
+                'older picker answer takes effect on the fixed film origin');
+            equal(host.requests, ['durian/trailer/'], 'fixed files need no listing; the settled cache covers later calls');
         });
+    },
+
+    'a trailer never stands in for a missing film'() {
+        // Blender's Sintel folder now holds only archives; the trailer was played as the film.
+        const host = hostFor(path => path === 'demo/movies/ToS/' ? ok(row('tears_of_steel_1080p.mov.zip'))
+            : path === 'ED/' ? { status: 503 } : { status: 404 });
+        const source = createSource({}, {});
+        return source.details({ itemId: 'tears-of-steel' }, host).then(({ item }) => {
+            equal([item.title, item.virtual, item.variants], ['Tears of Steel', true, []],
+                'details still display, but the film is not playable');
+            return rejects(() => source.resolve({ itemId: 'tears-of-steel' }, host), 'nothing_to_play');
+        }).then(() => rejects(() => source.details({ itemId: 'elephants-dream' }, host), 'http_503'))
+            .then(() => source.details({ itemId: 'big-buck-bunny' }, hostFor(() => ({ status: 503 }))))
+            .then(({ item }) => {
+                equal([item.virtual, item.variants.map(variant => variant.label)], [undefined, ['Film 1080p', 'Film 4K']],
+                    'a trailer folder failure leaves the film playable');
+            });
     },
 
     'external subtitles belong to one edition and its approved origin'() {
@@ -208,15 +231,16 @@ export const cases = {
     'variant and item validation precedes network access'() {
         const source = createSource({}, {});
         const host = hostFor();
-        const bad = [null, 0, '', '../file.mp4', 'durian/movies/../../file.mp4', 'durian/movies/', secret,
-            'durian/movies/back\\slash.mp4', 'durian/movies/subtitle.srt', 'ED/another-item.ogv'];
+        const bad = [null, 0, '', '../file.mp4', 'durian/trailer/../../file.mp4', 'durian/trailer/', secret,
+            'durian/trailer/back\\slash.mp4', 'durian/trailer/subtitle.srt', 'ED/another-item.ogv',
+            'durian/movies/' + feature, 'wikipedia/commons/f/f1/Other.webm', 'wikipedia/commons/f/f1/../c0/Big_Buck_Bunny_4K.webm'];
         return Promise.all(bad.map(variantId => rejects(() => source.resolve({ itemId: 'sintel', variantId }, host),
             'selected_variant_unavailable'))).then(() => rejects(() => source.details({ itemId: secret }, host), 'not_found'))
             .then(() => rejects(() => source.files({}, host), 'not_found')).then(() => {
                 equal(host.requests, [], 'invalid scoped IDs never become HTTP requests');
-                return rejects(() => source.resolve({ itemId: 'sintel', variantId: 'durian/movies/missing.mp4' }, host),
+                return rejects(() => source.resolve({ itemId: 'sintel', variantId: 'durian/trailer/missing.mp4' }, host),
                     'selected_variant_unavailable');
-            }).then(() => equal(host.requests, ['durian/movies/'], 'a valid-looking ID still requires listing membership'));
+            }).then(() => equal(host.requests, ['durian/trailer/'], 'a valid-looking ID still requires listing membership'));
     },
 
     'known and unknown download size and container'() {
@@ -246,12 +270,13 @@ export const cases = {
         const host = hostFor(() => ok(row('movie.zip')));
         const source = createSource({}, {});
         return Promise.all([
-            rejects(() => source.download({ itemId: 'sintel', mode: 'transcoded' }, host), 'download_transcode_unavailable'),
-            rejects(() => source.resolve({ itemId: 'sintel', forceTranscode: true }, host), 'transcode_unavailable')
+            rejects(() => source.download({ itemId: 'elephants-dream', mode: 'transcoded' }, host),
+                'download_transcode_unavailable'),
+            rejects(() => source.resolve({ itemId: 'elephants-dream', forceTranscode: true }, host), 'transcode_unavailable')
         ]).then(() => {
             equal(host.requests, [], 'unavailable modes fail without I/O');
-            return rejects(() => source.resolve({ itemId: 'sintel' }, host), 'nothing_to_play');
-        }).then(() => source.details({ itemId: 'sintel' }, host))
+            return rejects(() => source.download({ itemId: 'elephants-dream', mode: 'original' }, host), 'nothing_to_play');
+        }).then(() => source.details({ itemId: 'elephants-dream' }, host))
             .then(({ item }) => equal(item.variants, [], 'catalogue details still display for an empty listing'));
     },
 
@@ -277,20 +302,20 @@ export const cases = {
 
     'temporary folder failure keeps available variants and retries only the failed folder'() {
         let trailerAvailable = false;
-        const host = hostFor(path => path === 'durian/movies/' ? ok(row(feature))
-            : trailerAvailable ? ok(row(trailer)) : { status: 503, body: secret });
+        const host = hostFor(() => trailerAvailable ? ok(row(trailer)) : { status: 503, body: secret });
         const source = createSource({}, {});
         const args = { itemId: 'sintel' };
         return source.files(args, host).then(first => {
-            equal([first.partial, itemIds(first)], [true, [movieId]], 'partial listing preserves available choices');
-            return source.resolve({ itemId: args.itemId, variantId: movieId }, host);
-        }).then(() => {
-            equal(host.requests, ['durian/movies/', 'durian/trailer/'], 'selecting an available edition ignores other folders');
+            equal([first.partial, itemIds(first)], [true, [filmId, originalId]], 'partial listing preserves available choices');
+            return source.resolve({ itemId: args.itemId, variantId: filmId }, host);
+        }).then(result => {
+            equal([result.url, host.requests], [commons + filmId, ['durian/trailer/']],
+                'selecting an available edition ignores other folders');
             trailerAvailable = true;
             return source.files(args, host);
         }).then(result => {
-            equal([result.partial, itemIds(result)], [false, [movieId, trailerId]], 'temporary failure recovered');
-            equal(host.requests, ['durian/movies/', 'durian/trailer/', 'durian/trailer/'], 'only failed folder is retried');
+            equal([result.partial, itemIds(result)], [false, [filmId, originalId, trailerId]], 'temporary failure recovered');
+            equal(host.requests, ['durian/trailer/', 'durian/trailer/'], 'only failed folder is retried');
         });
     },
 
